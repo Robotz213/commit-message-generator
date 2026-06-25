@@ -15,6 +15,7 @@ from git.exc import (
     InvalidGitRepositoryError,
     NoSuchPathError,
 )
+from gitdb.exc import BadName
 from ollama import Client
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ GIT_ERRORS = (
     GitCommandError,
     InvalidGitRepositoryError,
     NoSuchPathError,
+    BadName,
 )
 app = typer.Typer(
     add_completion=False,
@@ -100,15 +102,19 @@ def get_changed_files(repo_path: Path) -> list[str]:
     """Retorna lista de arquivos modificados."""
     try:
         repo = Repo(repo_path)
-        changed = get_diff_paths(repo.index.diff("HEAD"))
-        if not changed:
-            changed = get_diff_paths(repo.index.diff(None))
-
     except GIT_ERRORS as error:
         write_stderr(f"Erro ao obter arquivos modificados: {error}")
         return []
-    else:
-        return changed
+
+    try:
+        changed = get_diff_paths(repo.index.diff("HEAD"))
+    except BadName:
+        changed = []
+
+    if not changed:
+        changed = get_diff_paths(repo.index.diff(None))
+
+    return changed
 
 
 def get_previous_commit_messages(
