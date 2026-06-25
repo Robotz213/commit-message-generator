@@ -1,0 +1,113 @@
+[project]
+name = "commit-message-generator"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "gitpython>=3.1.50",
+    "ollama>=0.6.2",
+    "typer>=0.26.7",
+]
+
+[project.scripts]
+commit-message-generator = "commit_generator._main:app"
+cmg = "commit_generator._main:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["commit_generator"]
+
+
+[tool.ruff]
+preview = true
+extend-include = ["*.ipynb"]
+line-length = 72
+indent-width = 4
+exclude = [
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    ".github/instructions",
+    "__pycache__",
+    "build",
+    "dist",
+    "erros_ruff",
+]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812",
+    "CPY",
+    "PLC2701",
+    "PLC",
+    "DOC",
+    # Prefer D211/D212: no blank line before classes and summary on first line.
+    "D203",
+    "D213",
+    "D102",
+    "PLR",
+    "ARG",
+    "PD",
+    "PYI051",
+    "FBT001",
+    "FBT002",
+    "N801",
+]
+dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
+
+[tool.ruff.lint.extend-per-file-ignores]
+"**/{tests,docs,tools}/*" = [
+    "E402",
+    "S",
+    "D100",
+    "D104",
+    "ANN",
+    "D417",
+    "N818",
+    "D",
+]
+"**/_hook.py" = ["INP001", "PLR6301"]
+"**/pt_web_vnc/*" = ["D", "LOG015", "BLE001", "TRY", "ANN", "G004", "E"]
+"crawjud/custom/display/_cli.py" = ["PERF203"]
+"crawjud/custom/display/base.py" = ["A003"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+docstring-code-format = true
+docstring-code-line-length = 72
+
+[tool.pyright]
+typeCheckingMode = "standard"
+reportCallIssue = "none"
+reportArgumentType = "none"
+reportIncompatibleMethodOverride = "none"
+reportInvalidTypeForm = "none"
+reportUnknownMemberType = "none"
+reportMissingModuleSource = "none"
+reportInvalidTypeVarUse = "none"
+include = ["commit_generator"]
+exclude = [
+    "**/__pycache__",
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".venv",
+    "build",
+    "dist",
+    "erros_ruff",
+    "**/node_modules",
+    "**/.*",
+]
+venvPath = "."
+venv = ".venv"
