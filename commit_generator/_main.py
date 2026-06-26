@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
@@ -38,6 +39,14 @@ app = typer.Typer(
     add_completion=False,
     help="Gera mensagens de commit a partir do diff Git usando Ollama.",
 )
+
+
+@dataclass(frozen=True)
+class ChangedFile:
+    """Arquivo alterado com o status informado pelo Git."""
+
+    path: str
+    status: str
 
 
 def write_stdout(message: str, *, end: str = "\n") -> None:
@@ -98,8 +107,43 @@ def get_git_diff(repo_path: Path) -> str:
         return diff_text or ""
 
 
+def parse_name_status(output: str) -> list[ChangedFile]:
+    """Converta a saída de git diff --name-status."""
+    changed = []
+    for line in output.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+
+        status = parts[0][0]
+        path = parts[-1]
+        changed.append(ChangedFile(path=path, status=status))
+
+    return changed
+
+
+def get_changed_file_entries(repo_path: Path) -> list[ChangedFile]:
+    """Retorna arquivos alterados com status real do diff."""
+    try:
+        repo = Repo(repo_path)
+        name_status = repo.git.diff("--cached", "--name-status")
+
+        if not name_status:
+            name_status = repo.git.diff("--name-status")
+
+    except GIT_ERRORS as error:
+        write_stderr(f"Erro ao obter arquivos modificados: {error}")
+        return []
+    else:
+        return parse_name_status(name_status)
+
+
 def get_changed_files(repo_path: Path) -> list[str]:
     """Retorna lista de arquivos modificados."""
+    entries = get_changed_file_entries(repo_path)
+    if entries:
+        return [entry.path for entry in entries]
+
     try:
         repo = Repo(repo_path)
     except GIT_ERRORS as error:
@@ -115,6 +159,28 @@ def get_changed_files(repo_path: Path) -> list[str]:
         changed = get_diff_paths(repo.index.diff(None))
 
     return changed
+
+
+def describe_file_status(status: str) -> str:
+    """Retorna descrição curta para o status do arquivo."""
+    descriptions = {
+        "A": "adicionado",
+        "C": "copiado",
+        "D": "removido",
+        "M": "modificado",
+        "R": "renomeado",
+        "T": "tipo alterado",
+        "U": "conflito",
+    }
+    return descriptions.get(status, "alterado")
+
+
+def format_changed_files(entries: list[ChangedFile]) -> str:
+    """Formata arquivos alterados com o tipo de mudança."""
+    return "\n".join(
+        f"- {entry.path} ({describe_file_status(entry.status)})"
+        for entry in entries
+    )
 
 
 def get_previous_commit_messages(
@@ -198,7 +264,12 @@ Gerado em: {timestamp} UTC
 
 def build_current_change_context(files: list[str], diff: str) -> str:
     """Monta um resumo objetivo da mudança atual."""
-    files_text = "\n".join(f"- {file}" for file in files)
+    file_entries = parse_name_status_from_diff(diff)
+    if file_entries:
+        files_text = format_changed_files(file_entries)
+    else:
+        files_text = "\n".join(f"- {file}" for file in files)
+
     added_symbols = []
     for line in diff.splitlines():
         if line.startswith(("+def ", "+class ")):
@@ -218,6 +289,43 @@ Símbolos adicionados no diff atual:
 """
 
 
+def parse_name_status_from_diff(diff: str) -> list[ChangedFile]:
+    """Extrai caminho e status dos cabeçalhos do diff textual."""
+    entries = []
+    current_path = ""
+    current_status = "M"
+
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            if current_path:
+                entries.append(
+                    ChangedFile(
+                        path=current_path,
+                        status=current_status,
+                    )
+                )
+
+            parts = line.split()
+            current_path = parts[-1].removeprefix("b/") if parts else ""
+            current_status = "M"
+            continue
+
+        if line.startswith("deleted file mode"):
+            current_status = "D"
+        elif line.startswith("new file mode"):
+            current_status = "A"
+        elif line.startswith("rename to "):
+            current_path = line.removeprefix("rename to ")
+            current_status = "R"
+
+    if current_path:
+        entries.append(
+            ChangedFile(path=current_path, status=current_status)
+        )
+
+    return entries
+
+
 def is_valid_commit_message(message: str, files: list[str]) -> bool:
     """Valida se a mensagem segue o contrato mínimo esperado."""
     if "Arquivos Alterados:" not in message:
@@ -228,7 +336,19 @@ def is_valid_commit_message(message: str, files: list[str]) -> bool:
 
 def build_fallback_commit_message(files: list[str], diff: str) -> str:
     """Cria uma mensagem conservadora quando o modelo falha."""
-    if (
+    file_entries = parse_name_status_from_diff(diff)
+    removed_files = [
+        entry.path for entry in file_entries if entry.status == "D"
+    ]
+
+    if removed_files and len(removed_files) == len(files):
+        detail = "Remove arquivos excluídos no diff atual."
+        file_details = dict.fromkeys(
+            removed_files,
+            "remove o arquivo do projeto",
+        )
+        summary = "🗑️ remove: remove arquivo"
+    elif (
         "save_commit_context" in diff
         or "get_previous_commit_messages" in diff
     ):
@@ -240,6 +360,8 @@ def build_fallback_commit_message(files: list[str], diff: str) -> str:
             "adiciona leitura de commits anteriores, persistência do "
             "contexto em Markdown e validação básica da resposta gerada"
         )
+        file_details = dict.fromkeys(files, file_detail)
+        summary = "🔧 refact: ajusta gerador"
     else:
         detail = (
             "Atualiza o código conforme o diff atual, mantendo "
@@ -250,11 +372,13 @@ def build_fallback_commit_message(files: list[str], diff: str) -> str:
             "registra as alterações do diff atual sem reutilizar "
             "contexto de commits anteriores"
         )
+        file_details = dict.fromkeys(files, file_detail)
+        summary = "🔧 refact: ajusta gerador"
 
     files_text = "\n".join(
-        f"    - {file}: {file_detail}" for file in files
+        f"    - {file}: {file_details[file]}" for file in files
     )
-    return f"""🔧 refact: ajusta gerador
+    return f"""{summary}
     {detail}
 
 Arquivos Alterados:
@@ -325,7 +449,14 @@ def generate_commit_message_for_chunk(
     model_name: str,
 ) -> str:
     """Gera commit message para um chunk do diff usando Ollama."""
-    files_str = "\n".join(f"  - {f}" for f in files)
+    file_entries = parse_name_status_from_diff(diff_chunk)
+    if file_entries:
+        files_str = "\n".join(
+            f"  - {entry.path} ({describe_file_status(entry.status)})"
+            for entry in file_entries
+        )
+    else:
+        files_str = "\n".join(f"  - {f}" for f in files)
     chunk_info = (
         f" (parte {chunk_num}/{total_chunks})"
         if total_chunks > 1
@@ -348,7 +479,7 @@ Resumo objetivo da mudança atual:
 Mensagens recentes apenas para referência de estilo:
 {previous_commits}
 
-Arquivos modificados nesta mudança atual:
+Arquivos alterados nesta mudança atual:
 {files_str}
 
 Diff da mudança atual, que é a única fonte de verdade:
@@ -360,7 +491,8 @@ Regras adicionais:
 - Preserve o formato indicado nas instruções obrigatórias.
 - Não use blocos de código markdown na resposta.
 - Não ultrapasse 25 caracteres no sumário breve.
-- Inclua todos os arquivos modificados na seção "Arquivos Alterados".
+- Inclua todos os arquivos alterados na seção "Arquivos Alterados".
+- Se o status for removido, descreva remoção; não diga atualização.
 - Use os commits anteriores apenas para imitar o formato.
 - Mantenha continuidade de estilo com o histórico.
 
